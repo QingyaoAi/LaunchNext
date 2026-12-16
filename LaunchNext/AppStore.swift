@@ -7360,7 +7360,12 @@ final class AppStore: ObservableObject {
         Task {
             do {
                 let currentVersion = getCurrentVersion()
-                let latestRelease = try await fetchLatestRelease()
+                guard let latestRelease = try await fetchLatestRelease() else {
+                    await MainActor.run {
+                        updateState = .upToDate(latest: currentVersion)
+                    }
+                    return
+                }
 
                 await MainActor.run {
                     if let current = SemanticVersion(currentVersion),
@@ -7396,15 +7401,20 @@ final class AppStore: ObservableObject {
         return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
     }
 
-    private func fetchLatestRelease() async throws -> GitHubRelease {
-        let url = URL(string: "https://api.github.com/repos/RoversX/LaunchNext/releases/latest")!
+    private func fetchLatestRelease() async throws -> GitHubRelease? {
+        let url = URL(string: "https://api.github.com/repos/QingyaoAi/LaunchNext/releases/latest")!
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
 
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        if httpResponse.statusCode == 404 {
+            return nil
+        }
+        guard httpResponse.statusCode == 200 else {
             throw URLError(.badServerResponse)
         }
 
