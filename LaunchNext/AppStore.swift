@@ -405,6 +405,7 @@ final class AppStore: ObservableObject {
     static let dockDragTriggerDistanceKey = "dockDragTriggerDistance"
     static let hotCornerEnabledKey = "hotCornerEnabled"
     static let hotCornerPositionKey = "hotCornerPosition"
+    static let hotCornerPositionsKey = "hotCornerPositions"
     static let hotCornerTriggerDelayKey = "hotCornerTriggerDelay"
     static let hotCornerHitboxSizeKey = "hotCornerHitboxSize"
     static let hotCornerToggleWhenOpenKey = "hotCornerToggleWhenOpen"
@@ -1112,6 +1113,15 @@ final class AppStore: ObservableObject {
         )
 
         globalHotKey = Self.loadHotKeyConfiguration()
+        hotCornerEnabled = UserDefaults.standard.object(forKey: Self.hotCornerEnabledKey) as? Bool ?? false
+        hotCornerPositions = Self.loadHotCornerPositions(from: UserDefaults.standard)
+        hotCornerTriggerDelay = Self.clampHotCornerTriggerDelay(
+            UserDefaults.standard.object(forKey: Self.hotCornerTriggerDelayKey) as? Double ?? Self.defaultHotCornerTriggerDelay
+        )
+        hotCornerHitboxSize = Self.clampHotCornerHitboxSize(
+            UserDefaults.standard.object(forKey: Self.hotCornerHitboxSizeKey) as? Double ?? Self.defaultHotCornerHitboxSize
+        )
+        hotCornerToggleWhenOpen = UserDefaults.standard.object(forKey: Self.hotCornerToggleWhenOpenKey) as? Bool ?? false
         gestureEnabled = UserDefaults.standard.object(forKey: Self.gestureEnabledKey) as? Bool ?? false
         gestureCloseOnPinchOut = UserDefaults.standard.object(forKey: Self.gestureCloseOnPinchOutKey) as? Bool ?? false
         gestureTapAction = GestureTapAction(rawValue: UserDefaults.standard.string(forKey: Self.gestureTapActionKey) ?? "") ?? .off
@@ -1298,6 +1308,32 @@ final class AppStore: ObservableObject {
 
     private static func clampHotCornerHitboxSize(_ value: Double) -> Double {
         min(max(value, hotCornerHitboxSizeRange.lowerBound), hotCornerHitboxSizeRange.upperBound)
+    }
+
+    static func orderedHotCornerPositions(_ positions: Set<HotCornerPosition>) -> [HotCornerPosition] {
+        HotCornerPosition.allCases.filter { positions.contains($0) }
+    }
+
+    static func loadHotCornerPositions(from defaults: UserDefaults) -> Set<HotCornerPosition> {
+        if let rawValues = defaults.stringArray(forKey: hotCornerPositionsKey) {
+            let parsed = Set(rawValues.compactMap(HotCornerPosition.init(rawValue:)))
+            if !parsed.isEmpty {
+                return parsed
+            }
+        }
+        if let raw = defaults.string(forKey: hotCornerPositionKey),
+           let position = HotCornerPosition(rawValue: raw) {
+            return [position]
+        }
+        return [.topLeft]
+    }
+
+    private static func persistHotCornerPositions(_ positions: Set<HotCornerPosition>, to defaults: UserDefaults) {
+        let ordered = orderedHotCornerPositions(positions)
+        defaults.set(ordered.map(\.rawValue), forKey: hotCornerPositionsKey)
+        if let primary = ordered.first {
+            defaults.set(primary.rawValue, forKey: hotCornerPositionKey)
+        }
     }
 
     private var appearanceRefreshWorkItem: DispatchWorkItem?
@@ -2217,17 +2253,21 @@ final class AppStore: ObservableObject {
         }
     }
 
-    @Published var hotCornerPosition: HotCornerPosition = {
+    @Published var hotCornerPositions: Set<HotCornerPosition> = {
         let defaults = UserDefaults.standard
-        if let raw = defaults.string(forKey: AppStore.hotCornerPositionKey),
-           let position = HotCornerPosition(rawValue: raw) {
-            return position
+        let resolved = AppStore.loadHotCornerPositions(from: defaults)
+        if defaults.stringArray(forKey: AppStore.hotCornerPositionsKey) == nil {
+            AppStore.persistHotCornerPositions(resolved, to: defaults)
         }
-        return .topLeft
+        return resolved
     }() {
         didSet {
-            guard hotCornerPosition != oldValue else { return }
-            UserDefaults.standard.set(hotCornerPosition.rawValue, forKey: Self.hotCornerPositionKey)
+            if hotCornerPositions.isEmpty {
+                hotCornerPositions = oldValue.isEmpty ? [.topLeft] : oldValue
+                return
+            }
+            guard hotCornerPositions != oldValue else { return }
+            Self.persistHotCornerPositions(hotCornerPositions, to: UserDefaults.standard)
         }
     }
 
@@ -3047,8 +3087,9 @@ final class AppStore: ObservableObject {
         if defaults.object(forKey: Self.hotCornerEnabledKey) == nil {
             defaults.set(false, forKey: Self.hotCornerEnabledKey)
         }
-        if defaults.object(forKey: Self.hotCornerPositionKey) == nil {
-            defaults.set(HotCornerPosition.topLeft.rawValue, forKey: Self.hotCornerPositionKey)
+        let storedHotCornerPositions = Self.loadHotCornerPositions(from: defaults)
+        if defaults.stringArray(forKey: Self.hotCornerPositionsKey) == nil {
+            Self.persistHotCornerPositions(storedHotCornerPositions, to: defaults)
         }
         let storedHotCornerDelay = defaults.object(forKey: Self.hotCornerTriggerDelayKey) as? Double ?? Self.defaultHotCornerTriggerDelay
         let clampedHotCornerDelay = Self.clampHotCornerTriggerDelay(storedHotCornerDelay)
@@ -3162,7 +3203,7 @@ final class AppStore: ObservableObject {
         self.dockDragSide = storedDockDragSide == .disabled ? .bottom : (storedDockDragSide ?? .bottom)
         self.dockDragTriggerDistance = clampedDockDragDistance
         self.hotCornerEnabled = defaults.object(forKey: Self.hotCornerEnabledKey) as? Bool ?? false
-        self.hotCornerPosition = HotCornerPosition(rawValue: defaults.string(forKey: Self.hotCornerPositionKey) ?? "") ?? .topLeft
+        self.hotCornerPositions = storedHotCornerPositions
         self.hotCornerTriggerDelay = clampedHotCornerDelay
         self.hotCornerHitboxSize = clampedHotCornerHitboxSize
         self.hotCornerToggleWhenOpen = defaults.object(forKey: Self.hotCornerToggleWhenOpenKey) as? Bool ?? false

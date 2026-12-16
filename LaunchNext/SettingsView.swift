@@ -380,16 +380,24 @@ private var dockDragTriggerDistanceBinding: Binding<Double> {
     )
 }
 
-private var hotCornerPositionBinding: Binding<AppStore.HotCornerPosition> {
-    Binding(
-        get: { appStore.hotCornerPosition },
-        set: { newValue in
-            guard appStore.hotCornerPosition != newValue else { return }
-            DispatchQueue.main.async {
-                appStore.hotCornerPosition = newValue
-            }
+private func toggleHotCornerPosition(_ position: AppStore.HotCornerPosition) {
+    DispatchQueue.main.async {
+        var updated = appStore.hotCornerPositions
+        if updated.contains(position) {
+            guard updated.count > 1 else { return }
+            updated.remove(position)
+        } else {
+            updated.insert(position)
         }
-    )
+        guard updated != appStore.hotCornerPositions else { return }
+        appStore.hotCornerPositions = updated
+    }
+}
+
+private var hotCornerPositionsSummary: String {
+    AppStore.orderedHotCornerPositions(appStore.hotCornerPositions)
+        .map { appStore.localized($0.localizationKey) }
+        .joined(separator: " · ")
 }
 
 private var hotCornerTriggerDelayBinding: Binding<Double> {
@@ -4003,9 +4011,11 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         Text(appStore.localized(.hotCornerPositionTitle))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text(appStore.localized(appStore.hotCornerPosition.localizationKey))
+                        Text(hotCornerPositionsSummary)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
                             .background(Color.accentColor.opacity(colorScheme == .dark ? 0.2 : 0.12), in: Capsule())
@@ -4688,17 +4698,20 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             GeometryReader { proxy in
                 let markerSize: CGFloat = 12
                 let inset: CGFloat = 4
+                let activePositions = AppStore.orderedHotCornerPositions(appStore.hotCornerPositions)
 
-                Circle()
-                    .fill(Color.accentColor.opacity(0.95))
-                    .frame(width: markerSize, height: markerSize)
-                    .position(hotCornerPreviewPoint(in: proxy.size, inset: inset))
+                ForEach(activePositions) { position in
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.95))
+                        .frame(width: markerSize, height: markerSize)
+                        .position(hotCornerPreviewPoint(for: position, in: proxy.size, inset: inset))
+                }
             }
         }
     }
 
-    private func hotCornerPreviewPoint(in size: CGSize, inset: CGFloat) -> CGPoint {
-        switch appStore.hotCornerPosition {
+    private func hotCornerPreviewPoint(for position: AppStore.HotCornerPosition, in size: CGSize, inset: CGFloat) -> CGPoint {
+        switch position {
         case .topLeft:
             return CGPoint(x: inset + 6, y: inset + 6)
         case .topRight:
@@ -4711,10 +4724,10 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     }
 
     private func hotCornerPositionButton(for position: AppStore.HotCornerPosition) -> some View {
-        let isSelected = appStore.hotCornerPosition == position
+        let isSelected = appStore.hotCornerPositions.contains(position)
 
         return Button {
-            hotCornerPositionBinding.wrappedValue = position
+            toggleHotCornerPosition(position)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: hotCornerPositionSymbol(for: position))
@@ -4722,6 +4735,12 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                 Text(appStore.localized(position.localizationKey))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                Spacer(minLength: 4)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -5267,7 +5286,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     private var appearanceSecondarySection: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                let durationEnabled = appStore.enableAnimations && !appStore.useCAGridRenderer
+                let durationEnabled = appStore.enableAnimations
                 Text(appStore.localized(.animationDurationLabel))
                     .font(.headline)
                 Slider(value: $appStore.animationDuration, in: 0.1...1.0, step: 0.05)
@@ -5862,6 +5881,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                     keys.insert(AppStore.dockDragTriggerDistanceKey)
                     keys.insert(AppStore.hotCornerEnabledKey)
                     keys.insert(AppStore.hotCornerPositionKey)
+                    keys.insert(AppStore.hotCornerPositionsKey)
                     keys.insert(AppStore.hotCornerTriggerDelayKey)
                     keys.insert(AppStore.hotCornerHitboxSizeKey)
                     keys.insert(AppStore.hotCornerToggleWhenOpenKey)

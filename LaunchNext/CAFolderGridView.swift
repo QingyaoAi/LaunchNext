@@ -151,7 +151,14 @@ final class CAFolderGridView: NSView {
     private var edgeDragRequiresReentry = false
     private var pendingDragUpdateAfterPageAnimation = false
     private var isPageScrollDragging = false
-    private var isPageScrollAnimating = false
+    private var isPageScrollAnimating = false {
+        didSet {
+            displayLink?.isPaused = !isPageScrollAnimating
+        }
+    }
+    private var pageScrollAnimationStartTime: CFTimeInterval = 0
+    private var pageScrollAnimationStartOffset: CGFloat = 0
+    private var pageScrollAnimationDuration: CFTimeInterval = 0.375
     private var pageScrollStartOffset: CGFloat = 0
     private var pageScrollAccumulatedDelta: CGFloat = 0
     private var pageScrollSnapWorkItem: DispatchWorkItem?
@@ -303,10 +310,14 @@ final class CAFolderGridView: NSView {
         displayLink = window.displayLink(target: self, selector: #selector(displayLinkFired(_:)))
         displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         displayLink?.add(to: .main, forMode: .common)
+        displayLink?.isPaused = !isPageScrollAnimating
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
-        guard isPageScrollAnimating else { return }
+        guard isPageScrollAnimating else {
+            displayLink?.isPaused = true
+            return
+        }
         updatePageScrollAnimation()
     }
 
@@ -641,21 +652,28 @@ final class CAFolderGridView: NSView {
     }
 
     private static func renderIcon(_ icon: NSImage, side: CGFloat, scale: CGFloat) -> CGImage? {
-        let pixelSide = max(16, Int((side * scale).rounded()))
-        // pixelSide already includes backingScale. NSImage.lockFocus would
-        // apply the screen scale a second time and allocate an oversized bitmap.
-        let format = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
-            | CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.extendedSRGB),
-              let context = CGContext(data: nil, width: pixelSide, height: pixelSide,
-                                      bitsPerComponent: 16, bytesPerRow: 0,
-                                      space: colorSpace, bitmapInfo: format) else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        icon.draw(in: NSRect(x: 0, y: 0, width: pixelSide, height: pixelSide))
-        return context.makeImage()
+        autoreleasepool {
+            let clampedSide = max(16, side)
+            let clampedScale = max(1, scale)
+            let pixelSide = max(32, min(320, Int((clampedSide * clampedScale).rounded())))
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: pixelSide, height: pixelSide,
+                                          bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            let graphicsContext = NSGraphicsContext(cgContext: context, flipped: false)
+            NSGraphicsContext.current = graphicsContext
+            graphicsContext.imageInterpolation = .high
+            let drawScale = CGFloat(pixelSide) / clampedSide
+            context.scaleBy(x: drawScale, y: drawScale)
+            icon.draw(in: NSRect(x: 0, y: 0, width: clampedSide, height: clampedSide),
+                      from: .zero,
+                      operation: .copy,
+                      fraction: 1.0)
+            return context.makeImage()
+        }
     }
 
     private func updateLabelFonts() {
@@ -989,6 +1007,11 @@ final class CAFolderGridView: NSView {
         let needsAnimation = animated && animationsEnabled && abs(horizontalOffset - targetHorizontalOffset) > 0.5
         if needsAnimation {
             setupDisplayLinkIfNeeded()
+            let baseDuration = max(0.12, animationDuration * 1.25)
+            let distanceFraction = min(1.0, max(0.5, abs(targetHorizontalOffset - horizontalOffset) / max(metrics.pageStride, 1)))
+            pageScrollAnimationStartTime = CACurrentMediaTime()
+            pageScrollAnimationStartOffset = horizontalOffset
+            pageScrollAnimationDuration = baseDuration * distanceFraction
             isPageScrollAnimating = true
         } else {
             isPageScrollAnimating = false
@@ -1008,10 +1031,13 @@ final class CAFolderGridView: NSView {
         horizontalOffset = baseOffset + direction * rawNudge
         targetHorizontalOffset = baseOffset
         currentPage = page
-        isPageScrollAnimating = animationsEnabled
 
         if animationsEnabled {
             setupDisplayLinkIfNeeded()
+            pageScrollAnimationStartTime = CACurrentMediaTime()
+            pageScrollAnimationStartOffset = horizontalOffset
+            pageScrollAnimationDuration = max(0.14, animationDuration * 0.7)
+            isPageScrollAnimating = true
         } else {
             horizontalOffset = targetHorizontalOffset
             isPageScrollAnimating = false
@@ -1045,10 +1071,12 @@ final class CAFolderGridView: NSView {
             horizontalOffset = targetHorizontalOffset
             isPageScrollAnimating = false
         } else {
-            let diff = targetHorizontalOffset - horizontalOffset
-            if abs(diff) > 0.5 {
-                horizontalOffset += diff * 0.18
-            } else {
+            let duration = max(0.05, pageScrollAnimationDuration)
+            let progress = min(1.0, max(0.0, (CACurrentMediaTime() - pageScrollAnimationStartTime) / duration))
+            let inverse = 1.0 - progress
+            let eased = CGFloat(1.0 - inverse * inverse * inverse)
+            horizontalOffset = pageScrollAnimationStartOffset + (targetHorizontalOffset - pageScrollAnimationStartOffset) * eased
+            if progress >= 1.0 || abs(targetHorizontalOffset - horizontalOffset) <= 0.5 {
                 horizontalOffset = targetHorizontalOffset
                 isPageScrollAnimating = false
             }

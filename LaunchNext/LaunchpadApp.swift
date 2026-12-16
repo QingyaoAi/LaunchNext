@@ -341,15 +341,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     private func bindHotCornerPreference() {
         Publishers.CombineLatest4(
             appStore.$hotCornerEnabled.removeDuplicates(),
-            appStore.$hotCornerPosition.removeDuplicates(),
+            appStore.$hotCornerPositions.removeDuplicates(),
             appStore.$hotCornerTriggerDelay.removeDuplicates(),
             appStore.$hotCornerHitboxSize.removeDuplicates()
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] enabled, position, delay, hitboxSize in
+        .sink { [weak self] enabled, positions, delay, hitboxSize in
             self?.updateHotCornerMonitor(
                 enabled: enabled,
-                position: position,
+                positions: positions,
                 triggerDelay: delay,
                 hitboxSize: hitboxSize
             )
@@ -440,12 +440,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     }
 
     private func updateHotCornerMonitor(enabled: Bool,
-                                        position: AppStore.HotCornerPosition,
+                                        positions: Set<AppStore.HotCornerPosition>,
                                         triggerDelay: Double,
                                         hitboxSize: Double) {
         let configuration = HotCornerMonitor.Configuration(
             isEnabled: enabled,
-            position: position,
+            positions: positions,
             triggerDelay: triggerDelay,
             hitboxSize: CGFloat(hitboxSize)
         )
@@ -1384,6 +1384,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         
         window = BorderlessWindow(contentRect: rect, styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
         window?.delegate = self
+        window?.acceptsMouseMovedEvents = true
         window?.isMovable = false
         window?.level = .floating
         window?.collectionBehavior = [.transient, .canJoinAllApplications, .fullScreenAuxiliary, .ignoresCycle]

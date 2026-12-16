@@ -114,4 +114,26 @@ final class HotCornerTrackerTests: XCTestCase {
         XCTAssertFalse(tracker.mayTrigger(visit: 1))
         XCTAssertEqual(move(&tracker, to: CGPoint(x: 10, y: 790), at: 1), .schedule(visit: 2, delay: delay))
     }
+
+    func testMultipleCornersOnSameScreenBothTriggerIndependently() {
+        let bottomLeft = HotCornerTracker.Corner(hitbox: CGRect(x: 0, y: 0, width: 50, height: 50), screenFrame: screen)
+        let bottomRight = HotCornerTracker.Corner(hitbox: CGRect(x: 950, y: 0, width: 50, height: 50), screenFrame: screen)
+        let corners = [bottomLeft, bottomRight]
+
+        var tracker = HotCornerTracker()
+        XCTAssertEqual(move(&tracker, to: CGPoint(x: 10, y: 10), at: 0, corners: corners),
+                       .schedule(visit: 1, delay: delay))
+        tracker.didTrigger(visit: 1, at: delay)
+
+        // Crossing directly into the opposite corner ends the bottom-left visit
+        // and starts a bottom-right visit.
+        XCTAssertEqual(move(&tracker, to: CGPoint(x: 990, y: 10), at: 1.0, corners: corners),
+                       .schedule(visit: 2, delay: delay))
+        tracker.didTrigger(visit: 2, at: 1.0 + delay)
+
+        // Returning to bottom-left after leaving bottom-right starts a new visit.
+        XCTAssertEqual(move(&tracker, to: CGPoint(x: 500, y: 400), at: 1.5, corners: corners), .cancel)
+        XCTAssertEqual(move(&tracker, to: CGPoint(x: 5, y: 5), at: 2.0, corners: corners),
+                       .schedule(visit: 3, delay: delay))
+    }
 }

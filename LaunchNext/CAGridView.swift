@@ -32,9 +32,15 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         didSet { if oldValue != usesLiquidGlassFolders { syncFolderGlass() } }
     }
     var folderGlassOverlay: FolderGlassOverlay?
-    var folderGlassAnimationDeadline: CFTimeInterval = 0
-    var folderCreationHighlight: FolderCreationHighlight?
-    var retiringFolderCreationHighlight: FolderCreationHighlight?
+    var folderGlassAnimationDeadline: CFTimeInterval = 0 {
+        didSet { updateDisplayLinkPauseState() }
+    }
+    var folderCreationHighlight: FolderCreationHighlight? {
+        didSet { updateDisplayLinkPauseState() }
+    }
+    var retiringFolderCreationHighlight: FolderCreationHighlight? {
+        didSet { updateDisplayLinkPauseState() }
+    }
 
     // 网格配置
     var columns: Int = 7 { didSet { rebuildLayers() } }
@@ -81,7 +87,9 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var scrollOffset: CGFloat = 0
     var targetScrollOffset: CGFloat = 0
     var scrollVelocity: CGFloat = 0
-    var isScrollAnimating = false
+    var isScrollAnimating = false {
+        didSet { updateDisplayLinkPauseState() }
+    }
     var layoutRevealPageMotion: LayoutRevealFeedback.PageMotion?
     /// Set while the grid moves toward a missing page and back.
     var edgeBounceMotion: PageEdgeBounce.Motion?
@@ -92,6 +100,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var animationDuration: Double = 0.3
     var scrollAnimationStartTime: CFTimeInterval = 0
     var scrollAnimationStartOffset: CGFloat = 0
+    var scrollAnimationDuration: CFTimeInterval = 0.375
     var hoverMagnificationEnabled: Bool = false {
         didSet {
             if !hoverMagnificationEnabled {
@@ -114,9 +123,14 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var currentFPS: Double = 120
     var frameTimes: [Double] = []
 
-    // 图标缓存
+    // 图标缓存 (bounded byte-budget LRU)
     var iconCache: [String: CGImage] = [:]
+    var iconCacheCosts: [String: Int] = [:]
+    var iconCacheOrder: [String] = []
+    var iconCacheBytes: Int = 0
+    let iconCacheByteLimit: Int = 24 * 1024 * 1024
     let iconCacheLock = NSLock()
+    var memoryPressureSource: DispatchSourceMemoryPressure?
     var enableIconPreload: Bool = false
 
     // 回调
@@ -164,16 +178,24 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     var batchHiddenCompanionIndices: [Int] = []
 
     // 拖拽状态
-    var isDraggingItem = false
+    var isDraggingItem = false {
+        didSet { updateDisplayLinkPauseState() }
+    }
     /// An item drag that is really in progress. isDraggingItem alone can stay set
     /// when the window hides mid-drag and mouseUp never reaches this view.
     var isItemDragInProgress: Bool { isDraggingItem && NSEvent.pressedMouseButtons != 0 }
     var draggingIndex: Int?
     var draggingItem: LaunchpadItem?
     var draggingLayer: CALayer?
-    var dragLanding: DragLanding?
-    var folderMergeLanding: FolderMergeLanding?
-    var folderDissolveTransition: FolderDissolveTransition?
+    var dragLanding: DragLanding? {
+        didSet { updateDisplayLinkPauseState() }
+    }
+    var folderMergeLanding: FolderMergeLanding? {
+        didSet { updateDisplayLinkPauseState() }
+    }
+    var folderDissolveTransition: FolderDissolveTransition? {
+        didSet { updateDisplayLinkPauseState() }
+    }
     var dragStartPoint: CGPoint = .zero
     var dragCurrentPoint: CGPoint = .zero
     var dropTargetIndex: Int?
@@ -203,7 +225,9 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
 
     // 事件监听器
     var scrollEventMonitor: Any?
-    private(set) var isWindowDismissing = false
+    private(set) var isWindowDismissing = false {
+        didSet { updateDisplayLinkPauseState() }
+    }
     var wasWindowVisible = false  // 跟踪窗口可见状态
     
     // 鼠标滚轮分页状态（仅用于非精准滚动设备）
@@ -269,6 +293,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     deinit {
         // print("💀 [CAGrid #\(instanceId)] deinit - instance being destroyed!")
         displayLink?.invalidate()
+        memoryPressureSource?.cancel()
         preciseSnapWorkItem?.cancel()
         removeScrollEventMonitor()
         NotificationCenter.default.removeObserver(self)
@@ -277,6 +302,13 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     func setup() {
         NotificationCenter.default.addObserver(self, selector: #selector(folderWillDissolve(_:)),
                                                name: .launchpadFolderWillDissolve, object: nil)
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical],
+                                                               queue: .main)
+        pressure.setEventHandler { [weak self] in
+            self?.evictIconCacheForMemoryPressure()
+        }
+        memoryPressureSource = pressure
+        pressure.resume()
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
 
@@ -503,20 +535,36 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         displayLink = window.displayLink(target: self, selector: #selector(displayLinkFired(_:)))
         displayLink?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         displayLink?.add(to: .main, forMode: .common)
+        updateDisplayLinkPauseState()
 
         // print("✅ [CAGrid] DisplayLink configured for 120Hz")
     }
 
+    var shouldRunDisplayLink: Bool {
+        guard window != nil, !isWindowDismissing else { return false }
+        if isScrollAnimating || isDraggingItem { return true }
+        if folderDissolveTransition != nil || dragLanding != nil || folderMergeLanding != nil { return true }
+        if folderCreationHighlight != nil || retiringFolderCreationHighlight != nil { return true }
+        if usesLiquidGlassFolders && CACurrentMediaTime() < folderGlassAnimationDeadline { return true }
+        return false
+    }
+
+    func updateDisplayLinkPauseState() {
+        displayLink?.isPaused = !shouldRunDisplayLink
+    }
+
     @objc func displayLinkFired(_ link: CADisplayLink) {
-        updateFolderDissolve(at: CACurrentMediaTime())
-        let creationUpdated = updateFolderCreationHighlight(at: CACurrentMediaTime())
-        updateDragLanding(at: CACurrentMediaTime())
-        let glassAnimating = usesLiquidGlassFolders && CACurrentMediaTime() < folderGlassAnimationDeadline
+        let nowMediaTime = CACurrentMediaTime()
+        updateFolderDissolve(at: nowMediaTime)
+        let creationUpdated = updateFolderCreationHighlight(at: nowMediaTime)
+        updateDragLanding(at: nowMediaTime)
+        let glassAnimating = usesLiquidGlassFolders && nowMediaTime < folderGlassAnimationDeadline
         let updatesScroll = isScrollAnimating
         defer {
             if glassAnimating && !updatesScroll && !creationUpdated {
                 syncFolderGlass()
             }
+            updateDisplayLinkPauseState()
         }
         // 只在动画时才更新
         guard isScrollAnimating || isDraggingItem else {
@@ -590,13 +638,13 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
                 edgeBounceMotion = nil
             }
         } else {
-            let diff = targetScrollOffset - scrollOffset
-            let snapThreshold: CGFloat = 0.5
-            if abs(diff) > snapThreshold {
-                // 非时间控制：指数收敛，距离越远移动越快
-                let t: CGFloat = 0.18
-                scrollOffset += diff * t
-            } else {
+            // Frame-rate-independent ease-out cubic animation honoring animationDuration.
+            let duration = max(0.05, scrollAnimationDuration)
+            let progress = min(1.0, max(0.0, (CACurrentMediaTime() - scrollAnimationStartTime) / duration))
+            let inverse = 1.0 - progress
+            let eased = CGFloat(1.0 - inverse * inverse * inverse)
+            scrollOffset = scrollAnimationStartOffset + (targetScrollOffset - scrollAnimationStartOffset) * eased
+            if progress >= 1.0 || abs(targetScrollOffset - scrollOffset) <= 0.5 {
                 scrollOffset = targetScrollOffset
                 scrollVelocity = 0
                 isScrollAnimating = false
@@ -730,11 +778,17 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         let needsAnimation = animated && abs(scrollOffset - targetScrollOffset) > 0.5
         
         if needsAnimation && animationsEnabled {
-            isScrollAnimating = true
             if let duration = revealDuration, duration.isFinite, duration > 0 {
                 layoutRevealPageMotion = LayoutRevealFeedback.PageMotion(
                     from: scrollOffset, to: targetScrollOffset, pageStride: pageStride, duration: duration)
+            } else {
+                let baseDuration = max(0.12, animationDuration * 1.25)
+                let distanceFraction = min(1.0, max(0.5, abs(targetScrollOffset - scrollOffset) / max(pageStride, 1)))
+                scrollAnimationStartTime = CACurrentMediaTime()
+                scrollAnimationStartOffset = scrollOffset
+                scrollAnimationDuration = baseDuration * distanceFraction
             }
+            isScrollAnimating = true
         } else {
             // 立即跳转
             isScrollAnimating = false
@@ -865,8 +919,15 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         // An explicit content refresh must not reuse pre-refresh layers.
         finishFolderDissolve()
         finishDragLanding()
+        evictIconCacheForMemoryPressure()
+    }
+
+    func evictIconCacheForMemoryPressure() {
         iconCacheLock.lock()
         iconCache.removeAll()
+        iconCacheCosts.removeAll()
+        iconCacheOrder.removeAll()
+        iconCacheBytes = 0
         iconCacheLock.unlock()
     }
 

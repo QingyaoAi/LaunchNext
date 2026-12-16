@@ -4,7 +4,7 @@ import Foundation
 final class HotCornerMonitor {
     struct Configuration: Equatable {
         var isEnabled: Bool
-        var position: AppStore.HotCornerPosition
+        var positions: Set<AppStore.HotCornerPosition>
         var triggerDelay: TimeInterval
         var hitboxSize: CGFloat
     }
@@ -29,13 +29,13 @@ final class HotCornerMonitor {
         let previous = self.configuration
         self.configuration = configuration
 
-        if !configuration.isEnabled {
+        if !configuration.isEnabled || configuration.positions.isEmpty {
             stop()
             return
         }
 
-        if configuration.position != previous.position || configuration.hitboxSize != previous.hitboxSize {
-            // A visit or pending trigger belongs to the old corner.
+        if configuration.positions != previous.positions || configuration.hitboxSize != previous.hitboxSize {
+            // A visit or pending trigger belongs to the old corner set.
             cancelPendingTrigger()
             tracker.reset()
         }
@@ -46,16 +46,19 @@ final class HotCornerMonitor {
     }
 
     func start() {
-        guard configuration.isEnabled else { return }
-        guard localMonitor == nil, globalMonitor == nil else { return }
+        guard configuration.isEnabled, !configuration.positions.isEmpty else { return }
 
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            self?.handlePointerActivity()
-            return event
+        if localMonitor == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                self?.handlePointerActivity()
+                return event
+            }
         }
 
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            self?.handlePointerActivity()
+        if globalMonitor == nil {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                self?.handlePointerActivity()
+            }
         }
     }
 
@@ -116,13 +119,19 @@ final class HotCornerMonitor {
 
     private func corners() -> [HotCornerTracker.Corner] {
         let size = max(configuration.hitboxSize, 1)
-        return NSScreen.screens.map { screen in
-            HotCornerTracker.Corner(hitbox: hitboxRect(in: screen.frame, size: size), screenFrame: screen.frame)
+        let activePositions = AppStore.orderedHotCornerPositions(configuration.positions)
+        return NSScreen.screens.flatMap { screen in
+            activePositions.map { position in
+                HotCornerTracker.Corner(
+                    hitbox: hitboxRect(for: position, in: screen.frame, size: size),
+                    screenFrame: screen.frame
+                )
+            }
         }
     }
 
-    private func hitboxRect(in frame: CGRect, size: CGFloat) -> CGRect {
-        switch configuration.position {
+    private func hitboxRect(for position: AppStore.HotCornerPosition, in frame: CGRect, size: CGFloat) -> CGRect {
+        switch position {
         case .topLeft:
             return CGRect(x: frame.minX, y: frame.maxY - size, width: size, height: size)
         case .topRight:

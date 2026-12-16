@@ -5,9 +5,21 @@ final class IconStore {
     static let shared = IconStore()
 
     private let cache = NSCache<NSString, NSImage>()
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     private init() {
-        cache.countLimit = 200
+        cache.countLimit = 64
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical],
+                                                             queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.clear()
+        }
+        memoryPressureSource = source
+        source.resume()
+    }
+
+    deinit {
+        memoryPressureSource?.cancel()
     }
 
     func icon(for app: AppInfo) -> NSImage {
@@ -37,9 +49,21 @@ final class FolderPreviewCache {
     static let shared = FolderPreviewCache()
 
     private let cache = NSCache<NSString, NSImage>()
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     private init() {
-        cache.countLimit = 120
+        cache.countLimit = 48
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical],
+                                                             queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.clear()
+        }
+        memoryPressureSource = source
+        source.resume()
+    }
+
+    deinit {
+        memoryPressureSource?.cancel()
     }
 
     func image(forKey key: String) -> NSImage? {

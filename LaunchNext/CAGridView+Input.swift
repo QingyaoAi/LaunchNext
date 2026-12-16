@@ -614,25 +614,25 @@ extension CAGridView {
         iconLayer.contentsGravity = .resizeAspect
         iconLayer.shadowOpacity = 0
 
-        // Set icon content with high resolution
+        // Set icon content at native Retina resolution without double-scaling
         if case .app(let app) = item {
-            let icon = IconStore.shared.icon(forPath: app.url.path)
-            let renderSize = NSSize(width: actualIconSize * scale, height: actualIconSize * scale)
-            let renderedImage = NSImage(size: renderSize)
-            renderedImage.lockFocus()
-            icon.draw(in: NSRect(origin: .zero, size: renderSize))
-            renderedImage.unlockFocus()
-            if let cgImage = renderedImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                iconLayer.contents = cgImage
+            if let cached = getCachedIcon(for: app.url.path) {
+                iconLayer.contents = cached
+            } else {
+                let icon = NSWorkspace.shared.icon(forFile: app.url.path)
+                if let cgImage = Self.renderIconCGImage(from: icon,
+                                                        side: actualIconSize,
+                                                        scale: scale,
+                                                        appearance: effectiveAppearance) {
+                    iconLayer.contents = cgImage
+                }
             }
         } else if case .folder(let folder) = item {
             let icon = folder.icon(of: actualIconSize, scale: folderPreviewScale)
-            let renderSize = NSSize(width: actualIconSize * scale, height: actualIconSize * scale)
-            let renderedImage = NSImage(size: renderSize)
-            renderedImage.lockFocus()
-            icon.draw(in: NSRect(origin: .zero, size: renderSize))
-            renderedImage.unlockFocus()
-            if let cgImage = renderedImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            if let cgImage = Self.renderIconCGImage(from: icon,
+                                                    side: actualIconSize,
+                                                    scale: scale,
+                                                    appearance: effectiveAppearance) {
                 iconLayer.contents = cgImage
             }
         }
@@ -719,18 +719,19 @@ extension CAGridView {
     }
 
     func renderedExternalDockDragPreview(for app: AppInfo) -> NSImage {
-        let icon = IconStore.shared.icon(forPath: app.url.path)
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let renderSize = NSSize(width: iconSize * scale, height: iconSize * scale)
-        let renderedImage = NSImage(size: renderSize)
-        renderedImage.lockFocus()
-        icon.draw(in: NSRect(origin: .zero, size: renderSize),
-                  from: .zero,
-                  operation: .copy,
-                  fraction: 1.0)
-        renderedImage.unlockFocus()
-        renderedImage.size = NSSize(width: iconSize, height: iconSize)
-        return renderedImage
+        let targetSize = NSSize(width: iconSize, height: iconSize)
+        if let cgImage = getCachedIcon(for: app.url.path) ?? Self.renderIconCGImage(
+            from: NSWorkspace.shared.icon(forFile: app.url.path),
+            side: iconSize,
+            scale: scale,
+            appearance: effectiveAppearance
+        ) {
+            return NSImage(cgImage: cgImage, size: targetSize)
+        }
+        let fallback = NSWorkspace.shared.icon(forFile: app.url.path)
+        fallback.size = targetSize
+        return fallback
     }
 
     func addBatchDragCountBadge(to container: CALayer, count: Int) {

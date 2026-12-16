@@ -134,14 +134,13 @@ extension CAGridView {
             containerLayer.addSublayer(glassLayer)
         }
 
-        // Icon layer
+        // Icon layer (contents is already a rasterized CGImage; skip redundant rasterization backing store)
         let iconLayer = CALayer()
         iconLayer.name = "icon"
         iconLayer.contentsGravity = .resizeAspect
-        iconLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        iconLayer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         iconLayer.masksToBounds = false
-        iconLayer.shouldRasterize = true
-        iconLayer.rasterizationScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        iconLayer.shouldRasterize = false
         iconLayer.drawsAsynchronously = true
         iconLayer.shadowOpacity = 0
 
@@ -211,16 +210,27 @@ extension CAGridView {
         case .app(let app):
             let path = app.url.path
             layer.setValue(path, forKey: "iconPath")
-            if let cgImage = getCachedIcon(for: app.url.path) {
+            if let cgImage = getCachedIcon(for: path) {
                 layer.contents = cgImage
             } else {
-                // 异步加载 - 直接从系统获取图标
+                let targetSide = iconSize
+                let targetScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                let targetAppearance = effectiveAppearance
                 DispatchQueue.global(qos: .userInitiated).async { [weak self, weak layer] in
                     guard let self = self, let layer = layer else { return }
                     guard layer.value(forKey: "iconPath") as? String == path else { return }
-                    // 使用 IconStore 获取图标（CA 模式走 Next Engine 逻辑）
-                    let icon = IconStore.shared.icon(forPath: path)
-                    if let cgImage = self.loadIcon(for: path, icon: icon) {
+                    let cgImage = autoreleasepool { () -> CGImage? in
+                        if let cached = self.getCachedIcon(for: path) {
+                            return cached
+                        }
+                        let icon = NSWorkspace.shared.icon(forFile: path)
+                        return self.loadIcon(for: path,
+                                             icon: icon,
+                                             side: targetSide,
+                                             scale: targetScale,
+                                             appearance: targetAppearance)
+                    }
+                    if let cgImage {
                         DispatchQueue.main.async {
                             guard layer.value(forKey: "iconPath") as? String == path else { return }
                             CATransaction.begin()
@@ -270,30 +280,98 @@ extension CAGridView {
     func getCachedIcon(for path: String) -> CGImage? {
         iconCacheLock.lock()
         defer { iconCacheLock.unlock() }
-        return iconCache[path]
+        guard let image = iconCache[path] else { return nil }
+        if let idx = iconCacheOrder.firstIndex(of: path) {
+            iconCacheOrder.remove(at: idx)
+            iconCacheOrder.append(path)
+        }
+        return image
     }
 
-    func loadIcon(for path: String, icon: NSImage) -> CGImage? {
-        iconCacheLock.lock()
-        if let cached = iconCache[path] {
-            iconCacheLock.unlock()
+    static func renderIconCGImage(from icon: NSImage,
+                                  side: CGFloat,
+                                  scale: CGFloat,
+                                  appearance: NSAppearance? = nil) -> CGImage? {
+        autoreleasepool {
+            let clampedSide = max(16, side)
+            let clampedScale = max(1, scale)
+            // Keep pixel dimensions at native 1:1 Retina (capped at 320px) and scale the
+            // CGContext CTM so IconServices chooses the appropriately sized representation
+            // instead of allocating multi-megabyte 512pt/1024px backing buffers.
+            let pixelSide = max(32, min(320, Int((clampedSide * clampedScale).rounded())))
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil,
+                                          width: pixelSide,
+                                          height: pixelSide,
+                                          bitsPerComponent: 8,
+                                          bytesPerRow: 0,
+                                          space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return nil
+            }
+            let drawIcon = {
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                let graphicsContext = NSGraphicsContext(cgContext: context, flipped: false)
+                NSGraphicsContext.current = graphicsContext
+                graphicsContext.imageInterpolation = .high
+                let drawScale = CGFloat(pixelSide) / clampedSide
+                context.scaleBy(x: drawScale, y: drawScale)
+                icon.draw(in: NSRect(x: 0, y: 0, width: clampedSide, height: clampedSide),
+                          from: .zero,
+                          operation: .copy,
+                          fraction: 1.0)
+            }
+            if let appearance {
+                appearance.performAsCurrentDrawingAppearance(drawIcon)
+            } else {
+                drawIcon()
+            }
+            return context.makeImage()
+        }
+    }
+
+    func loadIcon(for path: String,
+                  icon: NSImage,
+                  side: CGFloat? = nil,
+                  scale: CGFloat? = nil,
+                  appearance: NSAppearance? = nil) -> CGImage? {
+        if let cached = getCachedIcon(for: path) {
             return cached
         }
-        iconCacheLock.unlock()
 
-        // 渲染为 CGImage
-        let size = NSSize(width: iconSize * 2, height: iconSize * 2) // Retina
-        let image = NSImage(size: size)
-        image.lockFocus()
-        icon.draw(in: NSRect(origin: .zero, size: size))
-        image.unlockFocus()
-
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        let resolvedSide = side ?? iconSize
+        let resolvedScale = scale ?? (NSScreen.main?.backingScaleFactor ?? 2.0)
+        guard let cgImage = Self.renderIconCGImage(from: icon,
+                                                   side: resolvedSide,
+                                                   scale: resolvedScale,
+                                                   appearance: appearance) else {
             return nil
         }
 
+        let (cost, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: cgImage.height)
+        let entryCost = overflow ? 0 : max(0, cost)
+
         iconCacheLock.lock()
-        iconCache[path] = cgImage
+        if let oldCost = iconCacheCosts.removeValue(forKey: path) {
+            iconCacheBytes = max(0, iconCacheBytes - oldCost)
+        }
+        if let idx = iconCacheOrder.firstIndex(of: path) {
+            iconCacheOrder.remove(at: idx)
+        }
+        if entryCost <= iconCacheByteLimit {
+            while iconCacheBytes + entryCost > iconCacheByteLimit, let oldest = iconCacheOrder.first {
+                iconCacheOrder.removeFirst()
+                iconCache.removeValue(forKey: oldest)
+                if let removedCost = iconCacheCosts.removeValue(forKey: oldest) {
+                    iconCacheBytes = max(0, iconCacheBytes - removedCost)
+                }
+            }
+            iconCache[path] = cgImage
+            iconCacheCosts[path] = entryCost
+            iconCacheOrder.append(path)
+            iconCacheBytes += entryCost
+        }
         iconCacheLock.unlock()
 
         return cgImage
@@ -301,12 +379,22 @@ extension CAGridView {
 
     func preloadIcons() {
         guard enableIconPreload else { return }
+        let targetSide = iconSize
+        let targetScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let targetAppearance = effectiveAppearance
+        let currentItems = items
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            for item in self.items {
+            for item in currentItems {
                 if case .app(let app) = item {
-                    let icon = IconStore.shared.icon(forPath: app.url.path)
-                    _ = self.loadIcon(for: app.url.path, icon: icon)
+                    autoreleasepool {
+                        let icon = NSWorkspace.shared.icon(forFile: app.url.path)
+                        _ = self.loadIcon(for: app.url.path,
+                                          icon: icon,
+                                          side: targetSide,
+                                          scale: targetScale,
+                                          appearance: targetAppearance)
+                    }
                 }
             }
             // print("✅ [CAGrid] Icons preloaded")
