@@ -343,7 +343,7 @@ struct LaunchpadView: View {
          }
     }
 
-    private var launchpadEventBoundView: some View {
+    private var launchpadCoreEventBoundView: some View {
         launchpadBaseView
         .sheet(isPresented: $appStore.isSetting) {
             SettingsView(appStore: appStore)
@@ -392,6 +392,10 @@ struct LaunchpadView: View {
              appStore.layoutRevealRequest = nil
              handleControllerCommand(command)
          }
+    }
+
+    private var launchpadBackgroundObservedView: some View {
+        launchpadCoreEventBoundView
          .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)) { _ in
              WallpaperDiagnostics.record("context.spaceChanged")
              refreshBackgroundImage(reason: .contextChecked)
@@ -437,7 +441,10 @@ struct LaunchpadView: View {
          .onChange(of: appStore.customBackgroundImagePath) { _, _ in
              refreshBackgroundImage(reason: .settingsChanged)
          }
+    }
 
+    private var launchpadEventBoundView: some View {
+        launchpadBackgroundObservedView
            .onAppear {
               if !appStore.shouldShowOnboarding {
                   appStore.performInitialScanIfNeeded()

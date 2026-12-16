@@ -166,7 +166,13 @@ private func makeAppKitContextMenu(
                     ? redMenuSymbolImage(named: symbolName)
                     : NSImage(systemSymbolName: symbolName, accessibilityDescription: title)
                 if #available(macOS 27.0, *) {
+                    #if compiler(>=6.4)
                     item.preferredImageVisibility = .visible
+                    #else
+                    if item.responds(to: Selector(("setPreferredImageVisibility:"))) {
+                        item.setValue(1, forKey: "preferredImageVisibility")
+                    }
+                    #endif
                 }
             }
             if descriptor.role == .destructive {
