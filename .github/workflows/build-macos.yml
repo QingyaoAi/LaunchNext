@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,16 +25,16 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Build SwiftUpdater helper
+      - name: Build SwiftUpdater helper (universal)
         working-directory: UpdaterScripts/SwiftUpdater
-        run: swift build --configuration release --arch arm64 --product SwiftUpdater
+        run: swift build --configuration release --arch arm64 --arch x86_64 --product SwiftUpdater
 
       - name: Run unit tests
         run: |
           xcodebuild test \
             -project LaunchNext.xcodeproj \
             -scheme LaunchNext \
-            -destination 'platform=macOS,arch=arm64' \
+            -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGN_STYLE=Manual \
             DEVELOPMENT_TEAM=""
@@ -45,7 +45,9 @@ jobs:
             -project LaunchNext.xcodeproj \
             -scheme LaunchNext \
             -configuration Release \
-            -destination 'platform=macOS,arch=arm64' \
+            -destination 'generic/platform=macOS' \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             -derivedDataPath build/DerivedData \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGN_STYLE=Manual \
@@ -60,6 +62,7 @@ jobs:
             echo "error: LaunchNext.app not found at ${APP_PATH}" >&2
             exit 1
           fi
+          file "${APP_PATH}/Contents/MacOS/LaunchNext"
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Contents/Info.plist")"
           ZIP_NAME="LaunchNext${VERSION}-arm64.zip"
           mkdir -p build/dist
